@@ -351,7 +351,7 @@ router.post("/chat/completions", async (req: Request, res: Response) => {
 });
 
 // ========== POST /v1/messages (Anthropic native API) ==========
-router.post("/messages", async (req: Request, res: Response) => {
+const handleMessages = async (req: Request, res: Response) => {
   if (!verifyAuth(req, res)) return;
 
   const body = req.body as {
@@ -594,6 +594,16 @@ router.post("/messages", async (req: Request, res: Response) => {
       }
     }
   }
+};
+
+// GET /v1/messages — return 405 so health checks don't 404
+router.get("/messages", (_req: Request, res: Response) => {
+  res.status(405).json({ error: { message: "Method Not Allowed. Use POST /v1/messages", type: "invalid_request_error" } });
 });
+
+router.post("/messages", handleMessages);
+
+// Alias for Replit check system which doubles the path: POST /v1/messages/v1/messages
+router.post("/messages/v1/messages", handleMessages);
 
 export default router;
