@@ -51,6 +51,24 @@ function sanitizeCacheControl<T>(value: T): T {
   return value;
 }
 
+/**
+ * Strip thinking/redacted_thinking blocks from message content arrays.
+ * These blocks have signatures that become invalid when round-tripped through a proxy.
+ */
+function stripThinkingBlocks(messages: Anthropic.Messages.MessageParam[]): Anthropic.Messages.MessageParam[] {
+  return messages.map((msg) => {
+    if (!Array.isArray(msg.content)) return msg;
+    const filtered = (msg.content as Array<{ type: string }>).filter(
+      (block) => block?.type !== "thinking" && block?.type !== "redacted_thinking"
+    );
+    // If filtering leaves an empty content array for an assistant message, convert to empty string
+    if (filtered.length === 0 && msg.role === "assistant") {
+      return { ...msg, content: "" };
+    }
+    return { ...msg, content: filtered };
+  }) as Anthropic.Messages.MessageParam[];
+}
+
 // ========== GET /v1/models ==========
 router.get("/models", (req: Request, res: Response) => {
   if (!verifyAuth(req, res)) return;
@@ -272,7 +290,7 @@ router.post("/chat/completions", async (req: Request, res: Response) => {
     const anthropicTools = tools ? openaiToolsToAnthropic(tools) : undefined;
     const anthropicToolChoice = tool_choice ? openaiToolChoiceToAnthropic(tool_choice) : undefined;
     const maxTokens = max_completion_tokens ?? max_tokens ?? 8192;
-    const cleanMessages = sanitizeCacheControl(anthropicMessages);
+    const cleanMessages = stripThinkingBlocks(sanitizeCacheControl(anthropicMessages));
     const cleanSystem = system ? sanitizeCacheControl(system) : undefined;
 
     if (stream) {
@@ -396,7 +414,7 @@ const handleMessages = async (req: Request, res: Response) => {
 
   if (isClaudeModel) {
     // ---- Direct Anthropic passthrough ----
-    const cleanMsgs = sanitizeCacheControl(messages as Anthropic.Messages.MessageParam[]);
+    const cleanMsgs = stripThinkingBlocks(sanitizeCacheControl(messages as Anthropic.Messages.MessageParam[]));
     const cleanSys = system ? sanitizeCacheControl(system) : undefined;
 
     if (stream) {
