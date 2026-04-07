@@ -27,6 +27,30 @@ function verifyAuth(req: Request, res: Response): boolean {
 const OPENAI_MODELS = ["gpt-5.2", "gpt-5-mini", "gpt-5-nano", "o4-mini", "o3"];
 const ANTHROPIC_MODELS = ["claude-opus-4-6", "claude-sonnet-4-6", "claude-haiku-4-5"];
 
+/**
+ * Anthropic (via Vertex) only accepts cache_control with {type: "ephemeral"}.
+ * Strip any extra fields like `scope` from cache_control objects anywhere in the payload.
+ */
+function sanitizeCacheControl<T>(value: T): T {
+  if (value === null || value === undefined) return value;
+  if (Array.isArray(value)) return value.map((v) => sanitizeCacheControl(v)) as unknown as T;
+  if (typeof value === "object") {
+    const obj = value as Record<string, unknown>;
+    const result: Record<string, unknown> = {};
+    for (const key of Object.keys(obj)) {
+      if (key === "cache_control" && obj[key] !== null && typeof obj[key] === "object") {
+        const cc = obj[key] as Record<string, unknown>;
+        // Only keep the `type` field; strip `scope` and any other unknown fields
+        result[key] = { type: cc["type"] };
+      } else {
+        result[key] = sanitizeCacheControl(obj[key]);
+      }
+    }
+    return result as unknown as T;
+  }
+  return value;
+}
+
 // ========== GET /v1/models ==========
 router.get("/models", (req: Request, res: Response) => {
   if (!verifyAuth(req, res)) return;
@@ -248,6 +272,8 @@ router.post("/chat/completions", async (req: Request, res: Response) => {
     const anthropicTools = tools ? openaiToolsToAnthropic(tools) : undefined;
     const anthropicToolChoice = tool_choice ? openaiToolChoiceToAnthropic(tool_choice) : undefined;
     const maxTokens = max_completion_tokens ?? max_tokens ?? 8192;
+    const cleanMessages = sanitizeCacheControl(anthropicMessages);
+    const cleanSystem = system ? sanitizeCacheControl(system) : undefined;
 
     if (stream) {
       res.setHeader("Content-Type", "text/event-stream");
@@ -261,9 +287,9 @@ router.post("/chat/completions", async (req: Request, res: Response) => {
       try {
         const streamResp = anthropicClient.messages.stream({
           model,
-          messages: anthropicMessages,
+          messages: cleanMessages,
           max_tokens: maxTokens,
-          ...(system ? { system } : {}),
+          ...(cleanSystem ? { system: cleanSystem } : {}),
           ...(anthropicTools ? { tools: anthropicTools as Anthropic.Messages.Tool[] } : {}),
           ...(anthropicToolChoice ? { tool_choice: anthropicToolChoice } : {}),
         });
@@ -335,9 +361,9 @@ router.post("/chat/completions", async (req: Request, res: Response) => {
       try {
         const finalMsg = await anthropicClient.messages.stream({
           model,
-          messages: anthropicMessages,
+          messages: cleanMessages,
           max_tokens: maxTokens,
-          ...(system ? { system } : {}),
+          ...(cleanSystem ? { system: cleanSystem } : {}),
           ...(anthropicTools ? { tools: anthropicTools as Anthropic.Messages.Tool[] } : {}),
           ...(anthropicToolChoice ? { tool_choice: anthropicToolChoice } : {}),
         }).finalMessage();
@@ -370,6 +396,9 @@ const handleMessages = async (req: Request, res: Response) => {
 
   if (isClaudeModel) {
     // ---- Direct Anthropic passthrough ----
+    const cleanMsgs = sanitizeCacheControl(messages as Anthropic.Messages.MessageParam[]);
+    const cleanSys = system ? sanitizeCacheControl(system) : undefined;
+
     if (stream) {
       res.setHeader("Content-Type", "text/event-stream");
       res.setHeader("Cache-Control", "no-cache");
@@ -382,9 +411,9 @@ const handleMessages = async (req: Request, res: Response) => {
       try {
         const streamResp = anthropicClient.messages.stream({
           model,
-          messages: messages as Anthropic.Messages.MessageParam[],
+          messages: cleanMsgs,
           max_tokens,
-          ...(system ? { system } : {}),
+          ...(cleanSys ? { system: cleanSys } : {}),
           ...(tools ? { tools: tools as Anthropic.Messages.Tool[] } : {}),
           ...(tool_choice ? { tool_choice: tool_choice as Anthropic.Messages.ToolChoice } : {}),
         });
@@ -403,9 +432,9 @@ const handleMessages = async (req: Request, res: Response) => {
       try {
         const msg = await anthropicClient.messages.stream({
           model,
-          messages: messages as Anthropic.Messages.MessageParam[],
+          messages: cleanMsgs,
           max_tokens,
-          ...(system ? { system } : {}),
+          ...(cleanSys ? { system: cleanSys } : {}),
           ...(tools ? { tools: tools as Anthropic.Messages.Tool[] } : {}),
           ...(tool_choice ? { tool_choice: tool_choice as Anthropic.Messages.ToolChoice } : {}),
         }).finalMessage();
